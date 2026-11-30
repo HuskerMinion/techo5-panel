@@ -24,7 +24,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -65,7 +64,7 @@ final class CameraLink {
             previewWidth = size[0];
             previewHeight = size[1];
             byte[] marker = (size[0] + " " + size[1] + "\n").getBytes(StandardCharsets.US_ASCII);
-            if (!was || !Arrays.equals(Files.readAllBytes(ready.toPath()), marker)) {
+            if (!was || !Arrays.equals(Compat.readAll(ready), marker)) {
                 File temporary = new File(context.getFilesDir(), "camera-ready.new");
                 try (FileOutputStream out = new FileOutputStream(temporary)) { out.write(marker); }
                 if (!temporary.renameTo(ready)) throw new IOException("could not update camera mode marker");
