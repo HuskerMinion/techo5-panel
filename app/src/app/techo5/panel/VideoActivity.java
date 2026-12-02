@@ -95,6 +95,26 @@ public class VideoActivity extends Activity {
         });
     }
 
+    /** echod's "video seek &lt;id&gt; &lt;pos_s&gt;": jump the video up to a point, if it is the one showing. */
+    static void seekTo(final String id, final String posS) {
+        final VideoActivity v = live;
+        if (v == null || !v.id.equals(id)) return;
+        final long s;
+        try {
+            s = Long.parseLong(posS);
+        } catch (NumberFormatException e) {
+            return;
+        }
+        v.ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (v.video == null || v.ended) return;
+                v.video.seekTo((int) (s * 1000));
+                v.tellPos();
+            }
+        });
+    }
+
     /** echod connected again: bring it up to date with what is showing, if anything is. */
     static void resync() {
         VideoActivity v = live;

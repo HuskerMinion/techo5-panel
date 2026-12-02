@@ -49,8 +49,8 @@ import java.util.List;
  * would show, and "apps end" go to echod on every connection and whenever "apps list" asks, for its
  * Apps row; "apps open <package>" from that row opens one (openApp).
  *
- * Videos: "video play <id> <url> <title>" opens VideoActivity, "video pause", "video resume" and
- * "video stop" steer it; it answers "video state <id> <phase>", "video pos <id> <pos> <dur>",
+ * Videos: "video play <id> <url> <title>" opens VideoActivity, "video pause", "video resume",
+ * "video seek <id> <pos_s>" and "video stop" steer it; it answers "video state <id> <phase>", "video pos <id> <pos> <dur>",
  * "video ended <id>" and "video error <id> <text>", and repeats the state of whatever it is showing
  * on every connection, which is how echod learns the truth after either side restarts.
  */
@@ -163,6 +163,10 @@ final class ControlLink {
         }
         if (w.length >= 4 && w[0].equals("video") && w[1].equals("play")) {
             VideoActivity.open(ctx, w);
+            return;
+        }
+        if (w.length == 4 && w[0].equals("video") && w[1].equals("seek")) {
+            VideoActivity.seekTo(w[2], w[3]);
             return;
         }
         if (w.length == 2 && w[0].equals("video")) {
