@@ -2,8 +2,10 @@ package app.techo5.panel;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -41,6 +43,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
     private PanelView view;
     private TextView text;
     private boolean permissionPending;
+    private BroadcastReceiver unlockWait;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -50,6 +53,15 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
         HandlerThread t = new HandlerThread("touch");
         t.start();
         touches = new Handler(t.getLooper());
+
+        // Fire OS 6 starts the home app before the user's storage is unlocked, and finishes booting only
+        // when a home app runs then (directBootAware in the manifest). Nothing of the app's own files is
+        // touched until it is unlocked: a blank screen meanwhile, then the activity starts over.
+        if (!Compat.unlocked(this)) {
+            setContentView(new View(this));
+            waitForUnlock();
+            return;
+        }
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             text = new TextView(this);
@@ -81,7 +93,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
             // Declining camera access leaves voice available. Toggling Camera streaming off and on
             // allows another request, without pestering the user on every screen resume.
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
-                startForegroundService(new Intent(this, PanelService.class));
+                Compat.startService(this, new Intent(this, PanelService.class));
             askForBleIfNeeded();
             return;
         }
@@ -150,7 +162,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
     }
 
     private void start() {
-        startForegroundService(new Intent(this, PanelService.class));
+        Compat.startService(this, new Intent(this, PanelService.class));
         view = new PanelView(this);
         setContentView(view);
         fullScreen();
@@ -170,7 +182,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
         if (view != null) {
             ScreenLink.setViewer(this);
             // Started again from the front, so the service may keep the microphone (see PanelService).
-            startForegroundService(new Intent(this, PanelService.class));
+            Compat.startService(this, new Intent(this, PanelService.class));
             askForCameraIfNeeded();
             askForBleIfNeeded();
         }
@@ -183,8 +195,38 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
         super.onPause();
     }
 
+    private void waitForUnlock() {
+        unlockWait = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                startOver();
+            }
+        };
+        registerReceiver(unlockWait, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
+        // Unlocked between the look and the receiver: that broadcast has gone already.
+        if (Compat.unlocked(this)) {
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    startOver();
+                }
+            });
+        }
+    }
+
+    private void startOver() {
+        if (unlockWait == null) return;
+        unregisterReceiver(unlockWait);
+        unlockWait = null;
+        recreate();
+    }
+
     @Override
     protected void onDestroy() {
+        if (unlockWait != null) {
+            unregisterReceiver(unlockWait);
+            unlockWait = null;
+        }
         touches.getLooper().quitSafely();
         super.onDestroy();
     }

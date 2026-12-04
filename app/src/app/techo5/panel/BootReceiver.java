@@ -18,7 +18,7 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         Log.i("techo5-panel", "starting after " + action);
-        ctx.startForegroundService(new Intent(ctx, PanelService.class));
+        Compat.startService(ctx, new Intent(ctx, PanelService.class));
         // The screen too: an app still running from before a reboot is not on the screen, and with
         // TECHO5 as the home app Android brings it up anyway, which this only makes sooner.
         Intent show = new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

@@ -38,9 +38,10 @@ set -eu
 PUBLIC_UPDATE_URL=https://github.com/HuskerMinion/techo5-panel/releases/latest/download
 # Both ABIs: arm64 for 64-bit tablets, armv7 for the 32-bit ones (Fire OS) and Androids before 64-bit.
 ABIS="arm64-v8a armeabi-v7a"
-# The app's minSdkVersion (Android 8.0: the foreground service and its notification channel need it).
+# The app's minSdkVersion: Android 7.1 (Fire OS 6 on the Echo Show 5). Before Android 8.0 the service
+# starts as a plain service and its notification has no channel (Compat.java).
 # The NDK compiler is picked for the same API level, and d8 builds for it.
-API=26
+API=25
 # The Go and the NDK echod is built with: techo5's .github/workflows/build.yml (the panel job) names
 # the same two. Move them together.
 GO_VERSION=1.26.8

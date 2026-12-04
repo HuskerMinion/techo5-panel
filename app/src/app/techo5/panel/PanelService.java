@@ -1,8 +1,6 @@
 package app.techo5.panel;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -76,9 +74,7 @@ public class PanelService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "TECHO5 Panel", NotificationManager.IMPORTANCE_LOW));
-        notification = new Notification.Builder(this, CHANNEL)
+        notification = Compat.notification(this, CHANNEL, "TECHO5 Panel")
                 .setContentTitle("TECHO5 Panel")
                 .setContentText("Listening for the wake word")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
