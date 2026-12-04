@@ -231,10 +231,18 @@ final class Updater {
     }
 
     private static HttpURLConnection open(String url) throws IOException {
+        // The app allows plain http, for the videos its player is sent (the manifest says why), so
+        // the update's https is held here rather than by the platform: asked for, and still https
+        // after any redirect the connection followed.
+        if (!url.startsWith("https://")) throw new IOException(url + ": updates come over https only");
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(10_000);
         c.setReadTimeout(60_000);
         int code = c.getResponseCode();
+        if (!"https".equals(c.getURL().getProtocol())) {
+            c.disconnect();
+            throw new IOException(url + ": redirected away from https");
+        }
         if (code != 200) {
             c.disconnect();
             throw new IOException(url + ": " + code);

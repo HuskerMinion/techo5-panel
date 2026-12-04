@@ -217,7 +217,8 @@ public class VideoActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String bad = refuse(url);
+                final Checked checked = refuse(url);
+                final String bad = checked.bad;
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
@@ -228,17 +229,40 @@ public class VideoActivity extends Activity {
                             finish();
                             return;
                         }
-                        video.setVideoURI(Uri.parse(url));
+                        // The address the walk ended on: the player starts where the check stopped, with no
+                        // redirect of the server's left for it to follow on its own.
+                        video.setVideoURI(Uri.parse(checked.url));
                     }
                 });
             }
         }).start();
     }
 
-    /** The address for the log: no query, which is where media servers hide their tokens. */
+    /**
+     * The address for the log: no query, which is where media servers hide their tokens, and no
+     * user:password before the host, as echod's Redacted leaves them out.
+     */
     private static String bare(String url) {
         int q = url.indexOf('?');
-        return q < 0 ? url : url.substring(0, q) + "?…";
+        String s = q < 0 ? url : url.substring(0, q) + "?…";
+        int scheme = s.indexOf("://");
+        int at = s.indexOf('@', scheme < 0 ? 0 : scheme + 3);
+        int path = s.indexOf('/', scheme < 0 ? 0 : scheme + 3);
+        if (scheme >= 0 && at > 0 && (path < 0 || at < path)) {
+            s = s.substring(0, scheme + 3) + s.substring(at + 1);
+        }
+        return s;
+    }
+
+    /** What the check found: the reason not to play (null when it may play), and the address to play. */
+    private static final class Checked {
+        final String bad;
+        final String url;
+
+        Checked(String bad, String url) {
+            this.bad = bad;
+            this.url = url;
+        }
     }
 
     /**
@@ -246,45 +270,47 @@ public class VideoActivity extends Activity {
      * connection is actually made: no hop may name the panel itself or its own links, and no
      * redirect may jump to another host. Android's player follows redirects itself, past
      * everything echod can fence, and a name or a hop that leads to 127.0.0.1 would reach the
-     * panel's own services. Null when the address may be played; the reason when it may not.
+     * panel's own services.
+     *
+     * The walk asks with GET, as the player does (a server could answer HEAD one way and GET
+     * another), and the player is handed the last address the walk checked. A walk that cannot be
+     * made is a refusal, not a pass. What it cannot close: a name whose DNS answer changes between
+     * this check and the player's own lookup (rebinding); echod checks it too before it asks, and
+     * the name is the media server's own.
      */
-    private static String refuse(String url) {
+    private static Checked refuse(String url) {
         try {
             java.net.URL u = new java.net.URL(url);
             String host0 = u.getHost().toLowerCase();
             for (int hop = 0; hop < 6; hop++) {
                 String bad = refuses(u.getHost());
-                if (bad != null) return bad;
-                if (!host0.equalsIgnoreCase(u.getHost())) return "the stream jumps to another host";
-                java.net.HttpURLConnection c = probe(u, "HEAD");
+                if (bad != null) return new Checked(bad, null);
+                if (!host0.equalsIgnoreCase(u.getHost())) return new Checked("the stream jumps to another host", null);
+                java.net.HttpURLConnection c = probe(u);
                 int code = c.getResponseCode();
-                if (code == 405 || code == 501) { // a server that does not know HEAD
-                    c.disconnect();
-                    c = probe(u, "GET");
-                    code = c.getResponseCode();
-                }
                 String at = null;
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     at = c.getHeaderField("Location");
                 }
                 c.disconnect();
-                if (at == null) return null; // not a redirect: what the player fetches is what was checked
+                if (at == null) return new Checked(null, u.toString()); // what the player fetches is what was checked
                 u = new java.net.URL(u, at);
             }
-            return "the stream redirects too many times";
+            return new Checked("the stream redirects too many times", null);
         } catch (Exception e) {
-            // The walk could not be made — a server that answers no probe, a network in between. The
-            // first host was checked before any of it, and MediaPlayer's own error will say the rest.
-            return null;
+            // The walk could not be made: a server that answers no request, a network in between. A
+            // stream that cannot be checked is not played.
+            return new Checked("the stream could not be reached", null);
         }
     }
 
-    private static java.net.HttpURLConnection probe(java.net.URL u, String method) throws java.io.IOException {
+    private static java.net.HttpURLConnection probe(java.net.URL u) throws java.io.IOException {
         java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
         c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(5000);
         c.setReadTimeout(5000);
-        c.setRequestMethod(method);
+        c.setRequestMethod("GET");
+        c.setRequestProperty("Range", "bytes=0-0"); // the answer's status and headers, not the video
         return c;
     }
 
