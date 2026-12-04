@@ -162,6 +162,12 @@ final class ControlLink {
             return;
         }
         if (w.length >= 4 && w[0].equals("video") && w[1].equals("play")) {
+            if (!Settings.canDrawOverlays(ctx)) {
+                // Without it Android silently refuses the activity from the background, and echod
+                // would wait out its watchdog believing the app dead. Say so instead.
+                send("video error " + w[2] + " the panel needs permission to show over other apps");
+                return;
+            }
             VideoActivity.open(ctx, w);
             return;
         }

@@ -177,9 +177,10 @@ public class VideoActivity extends Activity {
 
     private void play(Intent i) {
         id = i.getStringExtra("id");
-        String url = i.getStringExtra("url");
+        final String url = i.getStringExtra("url");
         String title = i.getStringExtra("title");
-        Log.i(TAG, "video: playing " + (title == null || title.isEmpty() ? url : title));
+        Log.i(TAG, "video: playing " + (title == null || title.isEmpty() ? bare(url) : title));
+        final String myId = id;
         video.stopPlayback();
         phase = "loading";
         ControlLink.tell("video state " + id + " loading");
@@ -211,7 +212,100 @@ public class VideoActivity extends Activity {
                 return true;
             }
         });
-        video.setVideoURI(Uri.parse(url));
+        // The address goes through a check off the main thread first: resolving and walking redirects
+        // is network work, and the main thread has a video to draw the moment it is ready.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String bad = refuse(url);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!myId.equals(id) || ended) return; // a newer play has the screen by now
+                        if (bad != null) {
+                            ended = true;
+                            ControlLink.tell("video error " + id + " " + bad);
+                            finish();
+                            return;
+                        }
+                        video.setVideoURI(Uri.parse(url));
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** The address for the log: no query, which is where media servers hide their tokens. */
+    private static String bare(String url) {
+        int q = url.indexOf('?');
+        return q < 0 ? url : url.substring(0, q) + "?…";
+    }
+
+    /**
+     * The address echod resolved and accepted before the line went, checked again where the
+     * connection is actually made: no hop may name the panel itself or its own links, and no
+     * redirect may jump to another host. Android's player follows redirects itself, past
+     * everything echod can fence, and a name or a hop that leads to 127.0.0.1 would reach the
+     * panel's own services. Null when the address may be played; the reason when it may not.
+     */
+    private static String refuse(String url) {
+        try {
+            java.net.URL u = new java.net.URL(url);
+            String host0 = u.getHost().toLowerCase();
+            for (int hop = 0; hop < 6; hop++) {
+                String bad = refuses(u.getHost());
+                if (bad != null) return bad;
+                if (!host0.equalsIgnoreCase(u.getHost())) return "the stream jumps to another host";
+                java.net.HttpURLConnection c = probe(u, "HEAD");
+                int code = c.getResponseCode();
+                if (code == 405 || code == 501) { // a server that does not know HEAD
+                    c.disconnect();
+                    c = probe(u, "GET");
+                    code = c.getResponseCode();
+                }
+                String at = null;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    at = c.getHeaderField("Location");
+                }
+                c.disconnect();
+                if (at == null) return null; // not a redirect: what the player fetches is what was checked
+                u = new java.net.URL(u, at);
+            }
+            return "the stream redirects too many times";
+        } catch (Exception e) {
+            // The walk could not be made — a server that answers no probe, a network in between. The
+            // first host was checked before any of it, and MediaPlayer's own error will say the rest.
+            return null;
+        }
+    }
+
+    private static java.net.HttpURLConnection probe(java.net.URL u, String method) throws java.io.IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(5000);
+        c.setRequestMethod(method);
+        return c;
+    }
+
+    /**
+     * An address the panel will not fetch from: itself, its own links, anything that is not a plain
+     * remote host. The LAN is where the media servers live: the LAN stays.
+     */
+    private static String refuses(String host) {
+        try {
+            java.net.InetAddress[] ips = java.net.InetAddress.getAllByName(host);
+            for (java.net.InetAddress ip : ips) {
+                if (ip.isLoopbackAddress() || ip.isAnyLocalAddress() || ip.isLinkLocalAddress()
+                        || ip.isMulticastAddress()
+                        || java.net.NetworkInterface.getByInetAddress(ip) != null) {
+                    return "the address is the panel's own or a local one";
+                }
+            }
+        } catch (Exception e) {
+            return "the address does not resolve";
+        }
+        return null;
     }
 
     /** MediaPlayer's codes in words a person can read, and Video Assistant's auto-heal acts on. */
@@ -285,5 +379,11 @@ public class VideoActivity extends Activity {
         ui.removeCallbacks(pos);
         audio.abandonAudioFocus(focus);
         if (video != null) video.stopPlayback();
+        if (!ended) {
+            // Dying with a video up without anybody having stopped it — the system reclaiming the
+            // activity, a crash on the way: echod must not keep saying playing for a screen gone.
+            ended = true;
+            ControlLink.tell("video state " + id + " idle");
+        }
     }
 }
