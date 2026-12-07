@@ -38,7 +38,8 @@ import java.util.List;
  * only reports; "update install" is Home Assistant's Install, or the night's automatic install, which
  * installs a newer build if there is one. The app's Updater does both, since the app is what gets
  * updated. "update <running> <offered>" goes back after every check and whenever echod connects, for
- * Home Assistant's update card.
+ * Home Assistant's update card. "update failed <status> <message>" goes back when Android turns an
+ * install down (UpdateReceiver): PackageInstaller's status and its message, which may be empty.
  *
  * Android's settings: "android settings can" goes to echod on every connection, so its settings screen
  * shows an Android settings row (echod from before the line ignores it); "android settings open" from

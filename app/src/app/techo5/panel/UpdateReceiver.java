@@ -8,8 +8,9 @@ import android.util.Log;
 
 /**
  * The installer's answer to an update Updater committed: on Androids that want it confirmed, the
- * prompt is brought up (HomeGuard presses it); anything else is logged. A successful update replaces
- * this process, and BootReceiver starts the new one.
+ * prompt is brought up (HomeGuard presses it); anything else is logged, and a failure is told to echod
+ * ("update failed <status> <message>", ControlLink). A successful update replaces this process, and
+ * BootReceiver starts the new one.
  */
 public class UpdateReceiver extends BroadcastReceiver {
     @Override
@@ -24,7 +25,14 @@ public class UpdateReceiver extends BroadcastReceiver {
         }
         // Installed (this process is about to be replaced), failed or turned down: settled either way.
         Updater.settled();
-        Log.i("techo5-panel", "updates: install status " + status + " "
-                + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+        String message = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        Log.i("techo5-panel", "updates: install status " + status + " " + message);
+        if (status != PackageInstaller.STATUS_SUCCESS) {
+            // Said to echod, which shows it on the Updates row and tells Home Assistant: without it a
+            // refused update (Meta's app verifier on a Portal, Play Protect) just never arrives. One
+            // line, whatever the message holds.
+            String said = message == null ? "" : message.replaceAll("\\s+", " ").trim();
+            ControlLink.tell(("update failed " + status + " " + said).trim());
+        }
     }
 }
