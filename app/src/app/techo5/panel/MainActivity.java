@@ -12,10 +12,13 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -26,11 +29,17 @@ import android.widget.TextView;
  * service keeps, scaled to fill the display, with touches sent back.
  */
 public class MainActivity extends Activity implements ScreenLink.Viewer {
+    private static final String TAG = "techo5-panel";
     private static final int ASK_MIC = 1;
     private static final int ASK_BLE = 2;
     private static final int ASK_CAMERA = 3;
     // HomeGuard answers a microphone prompt only this soon after this screen asked for one.
     private static final long ASK_WINDOW_MS = 30_000;
+    // How long wakeScreen holds the screen on by itself, until the panel in front keeps it on; also how
+    // long the panel turns the screen on as it comes forward, after a start that asked it to.
+    private static final long WAKE_MS = 5_000;
+    // The extra on wakeScreen's start: only that start turns a sleeping screen on.
+    private static final String EXTRA_WAKE = "app.techo5.panel.WAKE";
     private static volatile long askedForMicAt;
     private static volatile MainActivity foreground;
     private static volatile boolean bleOn;
@@ -46,9 +55,21 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
     private BroadcastReceiver unlockWait;
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Over the lock screen. The screen is turned on as the panel comes to the front only when the
+        // start asked for it (wakeScreen: a light coming on, as for somebody near, on a tablet Android
+        // has put to sleep); every other start (boot, an update, the home guard, the microphone asked
+        // for again) leaves a sleeping screen dark. Android 8.0 and older have the window flags only.
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(false);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+        }
+        turnScreenOnIfAsked(getIntent());
 
         HandlerThread t = new HandlerThread("touch");
         t.start();
@@ -73,6 +94,74 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
             return;
         }
         start();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        turnScreenOnIfAsked(intent);
+    }
+
+    private final Runnable screenOnOff = new Runnable() {
+        @Override
+        public void run() {
+            turnScreenOn(false);
+        }
+    };
+
+    /**
+     * The screen turned on as the panel comes forward, for a start that asked (wakeScreen's extra), for
+     * WAKE_MS: long enough to come to the front, and not so long that a later return to the front (the
+     * home guard's, overnight) lights the screen too.
+     */
+    private void turnScreenOnIfAsked(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_WAKE, false)) return;
+        intent.removeExtra(EXTRA_WAKE);
+        turnScreenOn(true);
+        ui.removeCallbacks(screenOnOff);
+        ui.postDelayed(screenOnOff, WAKE_MS);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void turnScreenOn(boolean on) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setTurnScreenOn(on);
+        } else if (on) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
+    }
+
+    /**
+     * Turns the screen on if Android has put it to sleep, and brings the panel to the front: for a
+     * backlight rising from off (ScreenLink), as echod's screen does when somebody comes near. This
+     * start alone asks the panel to turn the screen on as it comes forward (EXTRA_WAKE,
+     * setTurnScreenOn), and a moment's bright wake lock does it where that alone does not (Fire OS 7);
+     * once the panel is in front its own keep-screen-on holds it, as the backlight says. A service may
+     * start the panel from the background because HomeGuard, an accessibility service, is bound, or
+     * the app may show over others (SYSTEM_ALERT_WINDOW, docs/install.md). Nothing when the screen is
+     * on. On Android 14 and later the wake lock wakes the screen only with TURN_SCREEN_ON, declared in
+     * the manifest.
+     */
+    @SuppressWarnings("deprecation")
+    static void wakeScreen(Context ctx) {
+        PowerManager pm = ctx.getSystemService(PowerManager.class);
+        if (pm == null || pm.isInteractive()) return;
+        Log.i(TAG, "the screen is asleep: waking it");
+        try {
+            ctx.startActivity(new Intent(ctx, MainActivity.class).putExtra(EXTRA_WAKE, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "bringing the panel forward: " + e.getMessage());
+        }
+        try {
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                    | PowerManager.ON_AFTER_RELEASE, "techo5:wake").acquire(WAKE_MS);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "waking the screen: " + e.getMessage());
+        }
     }
 
     @Override
@@ -223,6 +312,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(screenOnOff);
         if (unlockWait != null) {
             unregisterReceiver(unlockWait);
             unlockWait = null;

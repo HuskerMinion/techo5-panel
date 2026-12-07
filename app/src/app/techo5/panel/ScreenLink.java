@@ -146,6 +146,9 @@ final class ScreenLink {
         byte[] head = new byte[8];
         byte[] pixels = new byte[0];
         Bitmap scratch = null;
+        // The first level of a connection is where echod's screen starts (a restart, its own or the
+        // app's), not a light coming on: it never wakes a screen Android has put to sleep.
+        boolean first = true;
         while (true) {
             int kind = in.read();
             if (kind < 0) return;
@@ -172,10 +175,17 @@ final class ScreenLink {
                 in.readFully(head, 0, 2);
                 int level = u16(head, 0);
                 Viewer v;
+                int was;
                 synchronized (lock) {
+                    was = backlight;
                     backlight = level;
                     v = viewer;
                 }
+                // Lit from off (somebody near, a call, the light before an alarm): on a screen Android
+                // put to sleep meanwhile the panel is not even in front to be lit, so it is woken. A
+                // level that only moves (the room's light) leaves a screen somebody put to sleep alone.
+                if (level > 0 && was == 0 && !first) MainActivity.wakeScreen(ctx);
+                first = false;
                 if (v != null) v.backlight(level);
             } else {
                 throw new IOException("unknown record " + kind);
