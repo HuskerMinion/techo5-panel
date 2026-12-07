@@ -190,11 +190,12 @@ public class PanelService extends Service {
     }
 
     /**
-     * Foreground as what it does: sound always, and the microphone while it is granted. Android 11 and
-     * later only let a service use the microphone in the background when it says so, Android 14 refuses
-     * to say so without the permission, and a service started from the background (at boot) may not use
-     * it at all; so it is said again each time the panel's own screen starts the service, which is in
-     * front. Older Androids take no types.
+     * Foreground as what it does: sound always, and the microphone and the camera while each is
+     * granted. Android 11 and later only let a service use the microphone or the camera in the
+     * background when it says so (without it, presence loses the camera as soon as the panel's screen
+     * is not in front), Android 14 refuses to say so without the permission, and a service started from
+     * the background (at boot) may not use them at all; so it is said again each time the panel's own
+     * screen starts the service, which is in front. Older Androids take no types.
      */
     private void goForeground() {
         if (Build.VERSION.SDK_INT < 29) {
@@ -206,14 +207,14 @@ public class PanelService extends Service {
                 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
         }
-        if (Build.VERSION.SDK_INT >= 34
+        if (Build.VERSION.SDK_INT >= 30
                 && checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
         }
         try {
             startForeground(1, notification, types);
         } catch (RuntimeException e) {
-            Log.w(TAG, "foreground without the microphone for now: " + e.getMessage());
+            Log.w(TAG, "foreground without the microphone or the camera for now: " + e.getMessage());
             startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         }
     }
