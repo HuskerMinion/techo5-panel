@@ -19,6 +19,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
+import java.util.List;
 
 /**
  * Keeps the app current from the project's GitHub releases (Release.UPDATE_URL, the latest release's
@@ -43,16 +44,19 @@ final class Updater {
     private static final long MAX_APK = 512L << 20;
 
     // An update committed and not settled yet (on Android 11 and older its prompt may be waiting), so it
-    // is not downloaded and prompted for again: its version code, and when. UpdateReceiver lets go of
-    // it when the installer says how it ended; a day on, it is tried again anyway.
+    // is not downloaded and prompted for again: its version code, session ID (-1 for none), and when.
+    // UpdateReceiver lets go of it when the installer says how it ended; a day on, or once the session
+    // is no longer open in PackageInstaller, it is tried again anyway.
     private static final long PENDING_MS = 24 * 3600_000L;
-    private static volatile long pendingCode, pendingAt;
+    private static final Object stateLock = new Object();
+    private static long pendingCode, pendingAt;
+    private static int pendingSession = -1;
 
     // When this app last committed an update of its own (elapsedRealtime, 0 for never), for HomeGuard:
     // it presses Install on an update prompt only this soon after. The installer asking for that update
-    // to be confirmed starts it again (promptComing).
+    // to be confirmed starts it again (promptComing). Under stateLock.
     private static final long PROMPT_WINDOW_MS = 60_000;
-    private static volatile long committedAt;
+    private static long committedAt;
 
     private final Context ctx;
 
@@ -79,8 +83,21 @@ final class Updater {
 
     /** Whether this app's own update was committed, or its prompt asked for, in the last minute. */
     static boolean justCommitted() {
-        long at = committedAt;
+        long at;
+        synchronized (stateLock) {
+            at = committedAt;
+        }
         return at != 0 && SystemClock.elapsedRealtime() - at < PROMPT_WINDOW_MS;
+    }
+
+    /**
+     * Whether a PackageInstaller broadcast belongs to an older session superseded by a newer one.
+     * Unknown IDs (-1) and broadcasts arriving when no session is tracked are treated as current.
+     */
+    static boolean isStaleSession(int sessionId) {
+        synchronized (stateLock) {
+            return sessionId != -1 && pendingSession != -1 && sessionId != pendingSession;
+        }
     }
 
     /**
@@ -88,13 +105,28 @@ final class Updater {
      * after the commit: overnight, the prompt waits until the tablet allows it. The minute HomeGuard
      * presses Install in starts again from now, while that update is still pending.
      */
-    static void promptComing() {
-        if (pendingCode != 0) committedAt = SystemClock.elapsedRealtime();
+    static void promptComing(int sessionId) {
+        synchronized (stateLock) {
+            if (pendingCode == 0) return;
+            if (sessionId != -1 && pendingSession != -1 && sessionId != pendingSession) return;
+            committedAt = SystemClock.elapsedRealtime();
+        }
     }
 
     /** The installer said how the committed update ended: it may be tried again. */
     static void settled() {
-        pendingCode = 0;
+        settled(-1);
+    }
+
+    /** Clears pending state once the tracked session (or an untracked one) has ended. */
+    static void settled(int sessionId) {
+        synchronized (stateLock) {
+            if (sessionId != -1 && pendingSession != -1 && sessionId != pendingSession) return;
+            pendingCode = 0;
+            pendingAt = 0;
+            pendingSession = -1;
+            committedAt = 0;
+        }
     }
 
     /**
@@ -164,7 +196,7 @@ final class Updater {
             Log.i(TAG, "updates: " + code + " offered, installed when asked");
             return;
         }
-        if (pendingCode == code && SystemClock.elapsedRealtime() - pendingAt < PENDING_MS) {
+        if (isPending(code)) {
             Log.i(TAG, "updates: " + code + " is already waiting to install");
             return;
         }
@@ -189,15 +221,41 @@ final class Updater {
         install(f, code);
     }
 
+    /**
+     * Whether this version code is already waiting on a live install session. A session that disappeared
+     * from PackageInstaller without delivering an answer is cleared here so the next try goes through.
+     */
+    private boolean isPending(long code) {
+        int session;
+        synchronized (stateLock) {
+            if (pendingCode != code || SystemClock.elapsedRealtime() - pendingAt >= PENDING_MS) {
+                return false;
+            }
+            session = pendingSession;
+        }
+        if (session != -1 && !sessionAlive(session)) {
+            Log.i(TAG, "updates: pending session " + session + " is no longer open; trying again");
+            settled(session);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean sessionAlive(int sessionId) {
+        try {
+            PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
+            return pi.getSessionInfo(sessionId) != null;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
     private void install(File f, long code) throws IOException {
         PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
-        // A session left from an earlier try that never reached the installer's answer.
-        for (PackageInstaller.SessionInfo old : pi.getMySessions()) {
-            try {
-                pi.abandonSession(old.getSessionId());
-            } catch (RuntimeException ignored) {
-            }
-        }
+        // Abandon any earlier session of this app still open before creating and committing a new one,
+        // so a stale confirmation screen cannot belong to a live older session.
+        abandonOtherSessions(pi, -1);
+        settled();
         PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         p.setAppPackageName(ctx.getPackageName());
         if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
@@ -210,22 +268,50 @@ final class Updater {
                 s.fsync(out);
             }
             // Mutable: the installer fills in the result. Android 12 and later want that said.
-            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             PendingIntent done = PendingIntent.getBroadcast(ctx, id, new Intent(ctx, UpdateReceiver.class), flags);
-            pendingCode = code;
-            pendingAt = SystemClock.elapsedRealtime();
-            committedAt = pendingAt;
+            // Abandon any other open session that appeared meanwhile, leaving only this one.
+            abandonOtherSessions(pi, id);
+            synchronized (stateLock) {
+                long now = SystemClock.elapsedRealtime();
+                pendingCode = code;
+                pendingAt = now;
+                pendingSession = id;
+                committedAt = now;
+            }
             s.commit(done.getIntentSender());
             committed = true;
-            Log.i(TAG, "updates: installing");
+            Log.i(TAG, "updates: installing (session " + id + ")");
         } finally {
             if (!committed) {
-                pendingCode = 0;
-                committedAt = 0;
+                settled(id);
                 try {
                     pi.abandonSession(id);
                 } catch (RuntimeException ignored) {
                 }
+            }
+        }
+    }
+
+    /** Abandons every open PackageInstaller session owned by this app other than keepId (-1 for all). */
+    private static void abandonOtherSessions(PackageInstaller pi, int keepId) {
+        List<PackageInstaller.SessionInfo> sessions;
+        try {
+            sessions = pi.getMySessions();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "updates: could not list install sessions: " + e.getMessage());
+            return;
+        }
+        if (sessions == null) return;
+        for (PackageInstaller.SessionInfo old : sessions) {
+            int oldId = old.getSessionId();
+            if (oldId == keepId) continue;
+            try {
+                pi.abandonSession(oldId);
+                Log.i(TAG, "updates: abandoned old install session " + oldId);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "updates: could not abandon old session " + oldId + ": " + e.getMessage());
             }
         }
     }
