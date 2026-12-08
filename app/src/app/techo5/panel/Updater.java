@@ -19,6 +19,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -51,6 +52,12 @@ final class Updater {
     private static final Object stateLock = new Object();
     private static long pendingCode, pendingAt;
     private static int pendingSession = -1;
+
+    // Session IDs this app abandoned while starting or cleaning up an install, so late broadcasts
+    // for them (STATUS_FAILURE_ABORTED or STATUS_PENDING_USER_ACTION) stay ignored even before a
+    // replacement session is tracked or after the replacement settles. Under stateLock.
+    private static final int MAX_ABANDONED = 64;
+    private static final LinkedHashSet<Integer> abandonedSessions = new LinkedHashSet<>();
 
     // When this app last committed an update of its own (elapsedRealtime, 0 for never), for HomeGuard:
     // it presses Install on an update prompt only this soon after. The installer asking for that update
@@ -91,13 +98,36 @@ final class Updater {
     }
 
     /**
-     * Whether a PackageInstaller broadcast belongs to an older session superseded by a newer one.
-     * Unknown IDs (-1) and broadcasts arriving when no session is tracked are treated as current.
+     * Whether a PackageInstaller broadcast belongs to a session this app abandoned or superseded
+     * with a newer one. Unknown IDs (-1) and broadcasts for an untracked, non-abandoned session
+     * are treated as current.
      */
     static boolean isStaleSession(int sessionId) {
         synchronized (stateLock) {
-            return sessionId != -1 && pendingSession != -1 && sessionId != pendingSession;
+            return isStaleLocked(sessionId);
         }
+    }
+
+    private static boolean isStaleLocked(int sessionId) {
+        if (sessionId == -1) return false;
+        if (abandonedSessions.contains(sessionId)) return true;
+        return pendingSession != -1 && sessionId != pendingSession;
+    }
+
+    private static void rememberAbandonedLocked(int sessionId) {
+        if (sessionId == -1) return;
+        abandonedSessions.remove(sessionId);
+        if (abandonedSessions.size() >= MAX_ABANDONED) {
+            abandonedSessions.remove(abandonedSessions.iterator().next());
+        }
+        abandonedSessions.add(sessionId);
+    }
+
+    private static void clearPendingLocked() {
+        pendingCode = 0;
+        pendingAt = 0;
+        pendingSession = -1;
+        committedAt = 0;
     }
 
     /**
@@ -108,7 +138,7 @@ final class Updater {
     static void promptComing(int sessionId) {
         synchronized (stateLock) {
             if (pendingCode == 0) return;
-            if (sessionId != -1 && pendingSession != -1 && sessionId != pendingSession) return;
+            if (isStaleLocked(sessionId)) return;
             committedAt = SystemClock.elapsedRealtime();
         }
     }
@@ -121,11 +151,8 @@ final class Updater {
     /** Clears pending state once the tracked session (or an untracked one) has ended. */
     static void settled(int sessionId) {
         synchronized (stateLock) {
-            if (sessionId != -1 && pendingSession != -1 && sessionId != pendingSession) return;
-            pendingCode = 0;
-            pendingAt = 0;
-            pendingSession = -1;
-            committedAt = 0;
+            if (isStaleLocked(sessionId)) return;
+            clearPendingLocked();
         }
     }
 
@@ -252,14 +279,24 @@ final class Updater {
 
     private void install(File f, long code) throws IOException {
         PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
-        // Abandon any earlier session of this app still open before creating and committing a new one,
-        // so a stale confirmation screen cannot belong to a live older session.
+        // Record any previously tracked session as abandoned and clear pending state before
+        // abandoning earlier sessions, so STATUS_FAILURE_ABORTED or a late confirm prompt for an
+        // older session is treated as stale even before the new session is created and committed.
+        synchronized (stateLock) {
+            rememberAbandonedLocked(pendingSession);
+            clearPendingLocked();
+        }
         abandonOtherSessions(pi, -1);
-        settled();
         PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         p.setAppPackageName(ctx.getPackageName());
         if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         int id = pi.createSession(p);
+        // Track the new session ID before copying the APK and abandoning stragglers, so broadcasts
+        // for any other session are treated as stale throughout the install.
+        synchronized (stateLock) {
+            abandonedSessions.remove(id);
+            pendingSession = id;
+        }
         boolean committed = false;
         try (PackageInstaller.Session s = pi.openSession(id)) {
             try (InputStream in = new FileInputStream(f); OutputStream out = s.openWrite("panel.apk", 0, f.length())) {
@@ -285,7 +322,10 @@ final class Updater {
             Log.i(TAG, "updates: installing (session " + id + ")");
         } finally {
             if (!committed) {
-                settled(id);
+                synchronized (stateLock) {
+                    rememberAbandonedLocked(id);
+                    if (pendingSession == id) clearPendingLocked();
+                }
                 try {
                     pi.abandonSession(id);
                 } catch (RuntimeException ignored) {
@@ -307,6 +347,10 @@ final class Updater {
         for (PackageInstaller.SessionInfo old : sessions) {
             int oldId = old.getSessionId();
             if (oldId == keepId) continue;
+            // Record the ID before abandoning so the resulting STATUS_FAILURE_ABORTED is ignored.
+            synchronized (stateLock) {
+                rememberAbandonedLocked(oldId);
+            }
             try {
                 pi.abandonSession(oldId);
                 Log.i(TAG, "updates: abandoned old install session " + oldId);
