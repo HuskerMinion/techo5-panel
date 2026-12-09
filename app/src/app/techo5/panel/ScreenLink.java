@@ -193,15 +193,22 @@ final class ScreenLink {
         }
     }
 
-    /** The display in landscape, scaled down to at most 1280 wide: the Show's layouts are drawn for that. */
+    /**
+     * The widest canvas the daemon draws for (its panelscreen takes sides up to 1920, a Skylight's
+     * width). A 1080p screen gets its own pixels: scaled from 1280, text and tiles came out soft
+     * (techo5-panel#15).
+     */
+    private static final int MAX_WIDTH = 1920;
+
+    /** The display in landscape, scaled down to at most MAX_WIDTH wide. */
     private static int[] canvasSize(Context ctx) {
         Display d = ctx.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
         d.getRealSize(p);
         int w = Math.max(p.x, p.y), h = Math.min(p.x, p.y);
-        if (w > 1280) {
-            h = Math.round(h * 1280f / w);
-            w = 1280;
+        if (w > MAX_WIDTH) {
+            h = Math.round(h * (float) MAX_WIDTH / w);
+            w = MAX_WIDTH;
         }
         return new int[] {w, h};
     }
