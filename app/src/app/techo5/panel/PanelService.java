@@ -617,7 +617,8 @@ public class PanelService extends Service {
     /**
      * The wake word models the app carries, any this tablet does not have yet, into files/models where
      * echod looks: a new panel gets them all, and one set up before a model joined the app gets it at
-     * its next update. One already there is left alone, as boot.sh does on the Echos.
+     * its next update. One already there is left alone, and one with an <id>.removed marker beside it
+     * (removed or replaced on the setup page) is skipped, as boot.sh does on the Echos.
      */
     private void installModels() {
         File dir = new File(getFilesDir(), "models");
@@ -632,6 +633,9 @@ public class PanelService extends Service {
             for (String name : names) {
                 File f = new File(dir, name);
                 if (f.exists()) continue;
+                // A stock word the owner removed or replaced on the setup page stays gone.
+                int dot = name.lastIndexOf('.');
+                if (new File(dir, (dot > 0 ? name.substring(0, dot) : name) + ".removed").exists()) continue;
                 File tmp = new File(dir, name + ".new");
                 try (InputStream in = getAssets().open("models/" + name);
                      FileOutputStream o = new FileOutputStream(tmp)) {
