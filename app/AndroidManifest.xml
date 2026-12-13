@@ -54,6 +54,10 @@
              Never debuggable here: tools/build-apk.sh makes a DEBUG=1 build debuggable (aapt2's
              debug mode), and only that build. -->
 
+        <!-- Landscape here is where a new install starts, and where the activity waits while the user's
+             storage is locked (direct boot). The activity itself then holds the screen the way the
+             tablet was last stood upright, sensorLandscape or sensorPortrait (Standing), and takes the
+             turn itself (configChanges), so it is not made again. -->
         <activity
             android:name=".MainActivity"
             android:directBootAware="true"

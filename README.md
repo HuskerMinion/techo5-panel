@@ -72,7 +72,8 @@ the bridge refuses the connection rather than inventing handles that conflict wi
 GATT retries coalesce scan resumes, and all scan registrations share Android's rolling
 registration budget. Long-running scans renew before Oreo downgrades them to opportunistic
 mode. The shared daemon owns connection deadlines; closing its socket cancels Android GATT.
-Run `sh tools/test-bluetooth.sh` with a JDK to check the scan policy without an Android device.
+Run `sh tools/test-bluetooth.sh` with a JDK to check the scan policy without an Android device
+(`sh tools/test.sh` runs it with the app's other plain-Java tests).
 
 The scan limits and long-scan downgrade are described in Android 8.1's
 [AppScanStats](https://android.googlesource.com/platform/packages/apps/Bluetooth/+/android-8.1.0_r1/src/com/android/bluetooth/gatt/AppScanStats.java)

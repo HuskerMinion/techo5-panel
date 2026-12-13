@@ -6,11 +6,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,14 +21,18 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
+import android.view.Display;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 
 /**
  * Asks for the microphone once and starts the service, then shows echod's screen: the canvas the
- * service keeps, scaled to fill the display, with touches sent back.
+ * service keeps, scaled to fill the display, with touches sent back. The screen is held in landscape
+ * or in portrait, whichever way the tablet was last stood upright (Standing).
  */
 public class MainActivity extends Activity implements ScreenLink.Viewer {
     private static final String TAG = "techo5-panel";
@@ -53,6 +59,13 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
     private TextView text;
     private boolean permissionPending;
     private BroadcastReceiver unlockWait;
+
+    // Which way the tablet stands (Standing): the tilt is watched only while the panel is in front, and
+    // the last reading is kept for the look that follows a tablet set down and left still. Both null
+    // while the user's storage is locked, where the choice is kept: the manifest's landscape until then.
+    private Standing standing;
+    private OrientationEventListener tilt;
+    private int lastTilt = OrientationEventListener.ORIENTATION_UNKNOWN;
 
     @Override
     @SuppressWarnings("deprecation")
@@ -83,6 +96,18 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
             waitForUnlock();
             return;
         }
+
+        // The way the tablet was last stood, before anything is drawn: landscape (the manifest's) for a
+        // new install and every install from before the panel could turn.
+        standing = new Standing(ScreenLink.portrait(this));
+        hold(standing.portrait());
+        tilt = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int degrees) {
+                lastTilt = degrees;
+                tilted();
+            }
+        };
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             text = new TextView(this);
@@ -275,13 +300,70 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
             askForCameraIfNeeded();
             askForBleIfNeeded();
         }
+        // The tilt, while the panel is in front. A tablet with no accelerometer has none, and stays as
+        // it is. A count from before the panel left the front is not carried on: the time away is not
+        // time the tablet is known to have stood that way.
+        if (tilt != null) {
+            standing.reset();
+            lastTilt = OrientationEventListener.ORIENTATION_UNKNOWN;
+            if (tilt.canDetectOrientation()) tilt.enable();
+        }
     }
 
     @Override
     protected void onPause() {
         if (foreground == this) foreground = null;
         ScreenLink.setViewer(null);
+        if (tilt != null) {
+            tilt.disable();
+            ui.removeCallbacks(tiltAgain);
+            standing.reset();
+        }
         super.onPause();
+    }
+
+    /** Holds the screen the way the tablet stands, either way up of it. */
+    private void hold(boolean portrait) {
+        setRequestedOrientation(portrait ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    /** Whether the tablet's natural way up is portrait: what the tilt's degrees are counted from. */
+    @SuppressWarnings("deprecation")
+    private boolean naturalPortrait() {
+        Display d = getWindowManager().getDefaultDisplay();
+        Point p = new Point();
+        d.getRealSize(p);
+        int r = d.getRotation();
+        boolean turned = r == Surface.ROTATION_90 || r == Surface.ROTATION_270;
+        return turned ? p.x > p.y : p.y > p.x;
+    }
+
+    private final Runnable tiltAgain = new Runnable() {
+        @Override
+        public void run() {
+            tilted();
+        }
+    };
+
+    /**
+     * A tilt reading, or the look after one: when the tablet has stood upright the other way long enough
+     * (Standing) the screen turns with it, the choice is remembered, and echod is told the new canvas
+     * (ScreenLink.turned). The tilt is only reported as it changes, so while a turn is pending the last
+     * reading is looked at again when its time is up.
+     */
+    private void tilted() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        ui.removeCallbacks(tiltAgain);
+        if (standing.reading(lastTilt, naturalPortrait(), now)) {
+            boolean portrait = standing.portrait();
+            ScreenLink.turned(this, portrait);
+            hold(portrait);
+            if (view != null) view.invalidate();
+            return;
+        }
+        long wait = standing.turnsIn(now);
+        if (wait >= 0) ui.postDelayed(tiltAgain, wait);
     }
 
     private void waitForUnlock() {
@@ -313,6 +395,7 @@ public class MainActivity extends Activity implements ScreenLink.Viewer {
     @Override
     protected void onDestroy() {
         ui.removeCallbacks(screenOnOff);
+        ui.removeCallbacks(tiltAgain);
         if (unlockWait != null) {
             unregisterReceiver(unlockWait);
             unlockWait = null;

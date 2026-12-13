@@ -33,21 +33,42 @@ Send it as soon as the connection is accepted, from the service: it must not wai
 echod gives up after 10 seconds without one.
 
 **Choosing the canvas.** The layouts are the Echo Show's, drawn for landscape at 960 wide and scaled by
-width; they are known good at 960x480 and 1280x800 (Show 8). So:
+width; they are known good at 960x480, 1280x800 (Show 8) and 1920x1080 (Skylight). So
+(`Standing.canvas`):
 
-1. Take the display's real size (`WindowManager.getDefaultDisplay().getRealSize`) **in landscape**:
-   the larger side is the width.
-2. If the width is over 1280, scale both sides down to make it 1280. Round to whole pixels.
-3. Width and height must each be 240 to 1920, or echod drops the connection.
+1. Take the display's real size (`getRealSize`), whichever way round it is given.
+2. If the longer side is over 1920, scale both sides down to make it 1920. Round to whole pixels.
+   Smaller displays get their own pixels: scaled down further, text and tiles come out soft
+   (techo5-panel#15).
+3. Send it the way the tablet stands: the longer side as the width in landscape, as the height in
+   portrait. The two are the same size, turned.
+4. Width and height must each be 240 to 1920, or echod drops the connection.
 
-| Tablet | Panel (landscape) | Canvas |
-|---|---|---|
-| Fire HD 8 (10th gen) | 1280x800 | 1280x800 (a Show 8) |
-| Galaxy Tab S6 Lite | 2000x1200 | 1280x768 |
+| Tablet | Panel | Canvas in landscape | Canvas in portrait |
+|---|---|---|---|
+| Fire HD 8 (10th gen) | 1280x800 | 1280x800 (a Show 8) | 800x1280 |
+| Fire HD 10 (9th gen) | 1920x1200 | 1920x1200 | 1200x1920 |
+| Galaxy Tab S6 Lite | 2000x1200 | 1920x1152 | 1152x1920 |
 
-The activity is held in landscape (`android:screenOrientation="sensorLandscape"`) so the canvas
-fills the screen. A portrait canvas would be accepted, but the layouts would sit in the top part of
-it.
+echod is told nothing else about the way the tablet stands: a canvas taller than it is wide is
+portrait. It draws the streamed dashboard over the whole of a portrait canvas, and every other page
+in its landscape layout on a band across the middle, as wide as the canvas and the tablet's own
+landscape shape, with the skin's background color above and below.
+
+**Which way the tablet stands** (`Standing`, `MainActivity`). There is no setting: the way the tablet
+is held decides. The activity is held in `sensorLandscape` or `sensorPortrait`, and watches the tilt
+(`OrientationEventListener`) while it is in front. Once the tablet has stood upright the other way
+for 3 seconds without a break, the activity turns and the choice is remembered (one preferences
+file, written only then). Lying flat gives no reading, and neither does the slant between the two
+ways, so a tablet in a flat frame, one picked up and put down again, and one with no accelerometer
+stay as they were. The remembered choice is where the activity starts and what the service's hello
+says while no activity is up. A new install, and every install from before the panel could turn,
+is in landscape until the tablet is turned.
+
+**On a turn** the app ends the screen connection (`ScreenLink.turned`). echod connects again by
+itself, as it does after an app restart, and the new hello carries the new canvas. From the turn
+until the first frame of the new connection, which is the whole canvas, the app draws black and
+sends no touches: the picture it has is the other shape.
 
 ### Touch (`'T'`, 7 bytes)
 
@@ -86,7 +107,8 @@ every pixel that changed. Keep one `Bitmap` the canvas's size (`ARGB_8888`, whos
 R, G, B, A), copy each rectangle into it (`Bitmap.setPixels` from converted ints, or
 `copyPixelsFromBuffer` into a scratch bitmap of the rectangle's size and `Canvas.drawBitmap` it in),
 then invalidate. Draw the bitmap scaled to fill the view (`drawBitmap(bmp, null, viewRect, paint)`
-with filtering on). Alpha is always 255.
+with filtering on). Alpha is always 255. A hello with another canvas than the last one's gets a new
+bitmap, and nothing is drawn from it until its first frame has landed.
 
 Keep the bitmap in the service, not the activity: frames arrive while the activity is gone, and the
 activity draws the latest bitmap when it comes back.

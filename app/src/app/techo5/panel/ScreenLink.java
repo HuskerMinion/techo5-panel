@@ -29,10 +29,23 @@ final class ScreenLink {
         void backlight(int level);
     }
 
+    // Where the way the tablet stands is remembered (Standing): one small preferences file, written only
+    // when the tablet is turned.
+    private static final String PREFS = "screen";
+    private static final String PREF_PORTRAIT = "portrait";
+
     private static final Object lock = new Object();
     private static Bitmap canvas;
+    // Whether the canvas holds a whole frame of the connection there is: false from a turn until the
+    // first frame of the next connection has landed. Until then nothing is drawn (black) and no touch
+    // is sent: the old picture is the other shape, and the new canvas is still empty.
+    private static boolean whole;
     private static Viewer viewer;
     private static OutputStream out;
+    // The connection there is, to end it from the side when the tablet is turned.
+    private static LocalSocket live;
+    // Which way the tablet stands, once read from the preferences (null before).
+    private static Boolean portrait;
     private static int backlight = 255;
 
     private ScreenLink() {
@@ -50,9 +63,62 @@ final class ScreenLink {
         }
     }
 
-    /** The canvas, or null before echod has drawn anything. Callers draw it while holding lock(). */
+    /**
+     * The canvas, or null before echod has drawn anything and from a turn until the first frame for the
+     * new shape has come. Callers draw it while holding lock().
+     */
     static Bitmap canvas() {
-        return canvas;
+        synchronized (lock) {
+            return whole ? canvas : null;
+        }
+    }
+
+    /**
+     * Whether the tablet stands in portrait: the remembered choice, landscape until it is first turned.
+     * Read only once the user's storage is unlocked (the preferences are in it).
+     */
+    static boolean portrait(Context ctx) {
+        synchronized (lock) {
+            if (portrait == null) {
+                portrait = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .getBoolean(PREF_PORTRAIT, false);
+            }
+            return portrait;
+        }
+    }
+
+    /**
+     * The tablet was turned: the choice is remembered, and the connection is ended so that echod, which
+     * connects again by itself, is told the canvas of the new shape in the next hello (see
+     * docs/screen-protocol.md). The picture there was is the old shape: it is not drawn again.
+     */
+    static void turned(Context ctx, boolean nowPortrait) {
+        LocalSocket c;
+        synchronized (lock) {
+            if (portrait != null && portrait == nowPortrait) return;
+            portrait = nowPortrait;
+            whole = false;
+            out = null;
+            c = live;
+            live = null;
+        }
+        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_PORTRAIT, nowPortrait).apply();
+        Log.i(TAG, "the tablet was turned to " + (nowPortrait ? "portrait" : "landscape"));
+        if (c != null) {
+            try {
+                // Shut down first: a close alone does not always wake a thread blocked in read.
+                c.shutdownInput();
+                c.shutdownOutput();
+            } catch (IOException ignored) {
+                // closed already
+            }
+            try {
+                c.close();
+            } catch (IOException ignored) {
+                // closed already
+            }
+        }
     }
 
     static Object lock() {
@@ -65,7 +131,7 @@ final class ScreenLink {
         Bitmap c;
         synchronized (lock) {
             o = out;
-            c = canvas;
+            c = whole ? canvas : null;
         }
         if (o == null || c == null) return;
         x = Math.max(0, Math.min(x, c.getWidth() - 1));
@@ -104,6 +170,7 @@ final class ScreenLink {
             } finally {
                 synchronized (lock) {
                     out = null;
+                    if (live == conn) live = null;
                 }
             }
         }
@@ -125,7 +192,14 @@ final class ScreenLink {
     }
 
     private static void run(Context ctx, LocalSocket conn) throws IOException {
-        int[] size = canvasSize(ctx);
+        // The way the tablet stands is read with the connection made the live one, in one step: a turn
+        // after it ends this connection, and a turn before it is what the hello says.
+        boolean tall = portrait(ctx);
+        synchronized (lock) {
+            tall = portrait;
+            live = conn;
+        }
+        int[] size = canvasSize(ctx, tall);
         int w = size[0], h = size[1];
         int dpi = ctx.getResources().getDisplayMetrics().densityDpi;
 
@@ -136,8 +210,11 @@ final class ScreenLink {
         Log.i(TAG, "screen canvas " + w + "x" + h + " at " + dpi + " dpi");
 
         synchronized (lock) {
+            if (live != conn) return; // turned while the hello went out: the next connection says the new shape
             if (canvas == null || canvas.getWidth() != w || canvas.getHeight() != h) {
+                // Another shape: nothing of it is drawn, and no touch sent, until its first frame is here.
                 canvas = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                whole = false;
             }
             out = o;
         }
@@ -167,7 +244,10 @@ final class ScreenLink {
                 scratch.copyPixelsFromBuffer(ByteBuffer.wrap(pixels, 0, n));
                 Viewer v;
                 synchronized (lock) {
+                    if (live != conn) return; // turned: this frame is the old shape's
                     new Canvas(canvas).drawBitmap(scratch, x, y, null);
+                    // The first frame of a connection is the whole canvas.
+                    if (x == 0 && y == 0 && fw == canvas.getWidth() && fh == canvas.getHeight()) whole = true;
                     v = viewer;
                 }
                 if (v != null) v.frameChanged();
@@ -194,23 +274,15 @@ final class ScreenLink {
     }
 
     /**
-     * The widest canvas the daemon draws for (its panelscreen takes sides up to 1920, a Skylight's
-     * width). A 1080p screen gets its own pixels: scaled from 1280, text and tiles came out soft
-     * (techo5-panel#15).
+     * The canvas for the way the tablet stands: the display's own pixels, scaled down only when the
+     * longer side is over 1920 (the widest canvas echod's panelscreen takes, techo5-panel#15), the
+     * longer side across in landscape and up in portrait (Standing.canvas).
      */
-    private static final int MAX_WIDTH = 1920;
-
-    /** The display in landscape, scaled down to at most MAX_WIDTH wide. */
-    private static int[] canvasSize(Context ctx) {
+    private static int[] canvasSize(Context ctx, boolean tall) {
         Display d = ctx.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
         d.getRealSize(p);
-        int w = Math.max(p.x, p.y), h = Math.min(p.x, p.y);
-        if (w > MAX_WIDTH) {
-            h = Math.round(h * (float) MAX_WIDTH / w);
-            w = MAX_WIDTH;
-        }
-        return new int[] {w, h};
+        return Standing.canvas(p.x, p.y, tall);
     }
 
     private static int u16(byte[] b, int at) {
