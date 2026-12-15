@@ -7,7 +7,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
@@ -561,6 +563,7 @@ public class PanelService extends Service {
                 AudioFormat.ENCODING_PCM_16BIT), PLAY_PERIOD * 10);
         AudioTrack track = new AudioTrack(attrs, format, size, AudioTrack.MODE_STREAM,
                 android.media.AudioManager.AUDIO_SESSION_ID_GENERATE);
+        preferBuiltInSpeaker(track);
         byte[] buf = new byte[PLAY_PERIOD];
         track.play();
         Log.i(TAG, "playing at " + PLAY_RATE + " Hz, buffer " + size + " bytes");
@@ -582,6 +585,40 @@ public class PanelService extends Service {
             track.stop();
             track.release();
         }
+    }
+
+    /**
+     * A device that sends media to HDMI whenever a screen is plugged in, and has a speaker of its own (the
+     * Meta Portal TV): play on its speaker, so a reply or a chime is heard with the TV off or showing another
+     * input (techo5-panel#18). Only HDMI is passed over: headphones, a USB headset or Bluetooth the owner
+     * connected keep the sound, and a tablet without HDMI is not touched.
+     */
+    private void preferBuiltInSpeaker(AudioTrack track) {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        AudioDeviceInfo speaker = null;
+        boolean hdmi = false;
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            switch (d.getType()) {
+                case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                    speaker = d;
+                    break;
+                case AudioDeviceInfo.TYPE_HDMI:
+                case AudioDeviceInfo.TYPE_HDMI_ARC:
+                    hdmi = true;
+                    break;
+                case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                case AudioDeviceInfo.TYPE_USB_HEADSET:
+                case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                    return;
+                default:
+                    break;
+            }
+        }
+        if (speaker == null || !hdmi) return;
+        boolean taken = track.setPreferredDevice(speaker);
+        Log.i(TAG, "HDMI connected: playing on the built-in speaker" + (taken ? "" : " (refused)"));
     }
 
     private long askedForMic;
