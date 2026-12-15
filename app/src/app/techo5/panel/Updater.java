@@ -44,10 +44,10 @@ final class Updater {
     private static final int MAX_JSON = 64 << 10;
     private static final long MAX_APK = 512L << 20;
 
-    // An update committed and not settled yet (on Android 11 and older its prompt may be waiting), so it
-    // is not downloaded and prompted for again: its version code, session ID (-1 for none), and when.
-    // UpdateReceiver lets go of it when the installer says how it ended; a day on, or once the session
-    // is no longer open in PackageInstaller, it is tried again anyway.
+    // An update committed and not settled yet (on Android 11 and older its prompt may be waiting): its
+    // version code, session ID (-1 for none), and when. UpdateReceiver lets go of it when the installer
+    // says how it ended. The owner asking to install again starts it over (its prompt may have been
+    // dismissed); a day on, or once the session is no longer open in PackageInstaller, it is cleared.
     private static final long PENDING_MS = 24 * 3600_000L;
     private static final Object stateLock = new Object();
     private static long pendingCode, pendingAt;
@@ -223,9 +223,12 @@ final class Updater {
             Log.i(TAG, "updates: " + code + " offered, installed when asked");
             return;
         }
+        // Install is only ever asked for by the owner (Home Assistant or the setup page), so being asked
+        // while an earlier install of this build still waits means its prompt went away unanswered (one tap
+        // beside it dismisses it on many tablets, techo5-panel#17): start it over, so the prompt comes up
+        // again, rather than waiting a day for the old session to lapse.
         if (isPending(code)) {
-            Log.i(TAG, "updates: " + code + " is already waiting to install");
-            return;
+            Log.i(TAG, "updates: " + code + " was waiting to install; asked again, so starting it over");
         }
         String apk = field(json, "apk"), sha = field(json, "sha256");
         // A file name beside version.json, as tools/release.sh writes it, and nothing else.
