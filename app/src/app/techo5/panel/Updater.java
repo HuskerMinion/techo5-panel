@@ -223,10 +223,11 @@ final class Updater {
             Log.i(TAG, "updates: " + code + " offered, installed when asked");
             return;
         }
-        // Install is only ever asked for by the owner (Home Assistant or the setup page), so being asked
-        // while an earlier install of this build still waits means its prompt went away unanswered (one tap
-        // beside it dismisses it on many tablets, techo5-panel#17): start it over, so the prompt comes up
-        // again, rather than waiting a day for the old session to lapse.
+        // Install is asked for by the owner (Home Assistant, the setup page or the screen) or by the
+        // night's automatic install, so being asked while an earlier install of this build still waits
+        // means its prompt went away unanswered (one tap beside it dismisses it on many tablets,
+        // techo5-panel#17): start it over, so the prompt comes up again, rather than waiting a day for the
+        // old session to lapse. The old session is abandoned first and the downloaded APK reused.
         if (isPending(code)) {
             Log.i(TAG, "updates: " + code + " was waiting to install; asked again, so starting it over");
         }
