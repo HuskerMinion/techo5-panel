@@ -566,11 +566,12 @@ public class PanelService extends Service {
                 AudioFormat.ENCODING_PCM_16BIT), PLAY_PERIOD * 10);
         AudioTrack track = new AudioTrack(attrs, format, size, AudioTrack.MODE_STREAM,
                 android.media.AudioManager.AUDIO_SESSION_ID_GENERATE);
-        AudioDeviceCallback routed = routeSpeaker(track);
-        byte[] buf = new byte[PLAY_PERIOD];
-        track.play();
-        Log.i(TAG, "playing at " + PLAY_RATE + " Hz, buffer " + size + " bytes");
+        AudioDeviceCallback routed = null;
         try {
+            routed = routeSpeaker(track);
+            byte[] buf = new byte[PLAY_PERIOD];
+            track.play();
+            Log.i(TAG, "playing at " + PLAY_RATE + " Hz, buffer " + size + " bytes");
             while (!stopping) {
                 int got = 0;
                 while (got < buf.length) {
@@ -585,11 +586,19 @@ public class PanelService extends Service {
                 }
             }
         } finally {
-            if (routed != null) {
-                ((AudioManager) getSystemService(Context.AUDIO_SERVICE)).unregisterAudioDeviceCallback(routed);
+            // Undone even when the track never started or will not stop, so no callback or track is left.
+            try {
+                if (routed != null) {
+                    ((AudioManager) getSystemService(Context.AUDIO_SERVICE)).unregisterAudioDeviceCallback(routed);
+                }
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) {
+                    track.stop();
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "stopping playback: " + e);
+            } finally {
+                track.release();
             }
-            track.stop();
-            track.release();
         }
     }
 
