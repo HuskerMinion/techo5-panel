@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -23,7 +24,9 @@ import android.net.Network;
 import android.net.LocalSocket;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
@@ -563,7 +566,7 @@ public class PanelService extends Service {
                 AudioFormat.ENCODING_PCM_16BIT), PLAY_PERIOD * 10);
         AudioTrack track = new AudioTrack(attrs, format, size, AudioTrack.MODE_STREAM,
                 android.media.AudioManager.AUDIO_SESSION_ID_GENERATE);
-        preferBuiltInSpeaker(track);
+        AudioDeviceCallback routed = routeSpeaker(track);
         byte[] buf = new byte[PLAY_PERIOD];
         track.play();
         Log.i(TAG, "playing at " + PLAY_RATE + " Hz, buffer " + size + " bytes");
@@ -582,6 +585,9 @@ public class PanelService extends Service {
                 }
             }
         } finally {
+            if (routed != null) {
+                ((AudioManager) getSystemService(Context.AUDIO_SERVICE)).unregisterAudioDeviceCallback(routed);
+            }
             track.stop();
             track.release();
         }
@@ -590,36 +596,58 @@ public class PanelService extends Service {
     /**
      * A device that sends media to HDMI whenever a screen is plugged in, and has a speaker of its own (the
      * Meta Portal TV): play on its speaker, so a reply or a chime is heard with the TV off or showing another
-     * input (techo5-panel#18). Only HDMI is passed over: headphones, a USB headset or Bluetooth the owner
-     * connected keep the sound, and a tablet without HDMI is not touched.
+     * input (techo5-panel#18). Only HDMI is passed over: headphones, a headset or Bluetooth the owner
+     * connected keep the sound, and a device without HDMI is not touched. Decided again whenever an output
+     * comes or goes, since a track plays for as long as the daemon runs.
      */
-    private void preferBuiltInSpeaker(AudioTrack track) {
+    private AudioDeviceCallback routeSpeaker(AudioTrack track) {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (am == null) return;
+        if (am == null) return null;
+        chooseOutput(am, track);
+        AudioDeviceCallback cb = new AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+                chooseOutput(am, track);
+            }
+
+            @Override
+            public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+                chooseOutput(am, track);
+            }
+        };
+        am.registerAudioDeviceCallback(cb, new Handler(Looper.getMainLooper()));
+        return cb;
+    }
+
+    private void chooseOutput(AudioManager am, AudioTrack track) {
         AudioDeviceInfo speaker = null;
         boolean hdmi = false;
+        boolean owners = false;
         for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-            switch (d.getType()) {
-                case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
-                    speaker = d;
-                    break;
-                case AudioDeviceInfo.TYPE_HDMI:
-                case AudioDeviceInfo.TYPE_HDMI_ARC:
-                    hdmi = true;
-                    break;
-                case AudioDeviceInfo.TYPE_WIRED_HEADSET:
-                case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
-                case AudioDeviceInfo.TYPE_USB_HEADSET:
-                case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
-                    return;
-                default:
-                    break;
+            int t = d.getType();
+            if (t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                speaker = d;
+            } else if (t == AudioDeviceInfo.TYPE_HDMI || t == AudioDeviceInfo.TYPE_HDMI_ARC) {
+                hdmi = true;
+            } else if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || t == AudioDeviceInfo.TYPE_USB_HEADSET || t == AudioDeviceInfo.TYPE_USB_DEVICE
+                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == TYPE_BLE_HEADSET
+                    || t == TYPE_BLE_SPEAKER) {
+                owners = true;
             }
         }
-        if (speaker == null || !hdmi) return;
-        boolean taken = track.setPreferredDevice(speaker);
-        Log.i(TAG, "HDMI connected: playing on the built-in speaker" + (taken ? "" : " (refused)"));
+        AudioDeviceInfo want = (!owners && hdmi) ? speaker : null;
+        AudioDeviceInfo had = track.getPreferredDevice();
+        if (want == null ? had == null : had != null && had.getId() == want.getId()) return;
+        boolean taken = track.setPreferredDevice(want);
+        Log.i(TAG, (want != null ? "HDMI connected: playing on the built-in speaker" : "playing where Android routes it")
+                + (taken ? "" : " (refused)"));
     }
+
+    // AudioDeviceInfo.TYPE_BLE_HEADSET and TYPE_BLE_SPEAKER (Android 12), by value: the app builds against
+    // an older API level's names.
+    private static final int TYPE_BLE_HEADSET = 26;
+    private static final int TYPE_BLE_SPEAKER = 27;
 
     private long askedForMic;
 
