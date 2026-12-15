@@ -597,7 +597,9 @@ public class PanelService extends Service {
             } catch (RuntimeException e) {
                 Log.w(TAG, "stopping playback: " + e);
             } finally {
-                track.release();
+                synchronized (track) { // a device callback already queued then finds it released
+                    track.release();
+                }
             }
         }
     }
@@ -646,9 +648,13 @@ public class PanelService extends Service {
             }
         }
         AudioDeviceInfo want = (!owners && hdmi) ? speaker : null;
-        AudioDeviceInfo had = track.getPreferredDevice();
-        if (want == null ? had == null : had != null && had.getId() == want.getId()) return;
-        boolean taken = track.setPreferredDevice(want);
+        boolean taken;
+        synchronized (track) {
+            if (track.getState() == AudioTrack.STATE_UNINITIALIZED) return; // released meanwhile
+            AudioDeviceInfo had = track.getPreferredDevice();
+            if (want == null ? had == null : had != null && had.getId() == want.getId()) return;
+            taken = track.setPreferredDevice(want);
+        }
         Log.i(TAG, (want != null ? "HDMI connected: playing on the built-in speaker" : "playing where Android routes it")
                 + (taken ? "" : " (refused)"));
     }
