@@ -13,6 +13,9 @@ java=${JAVA_HOME:+$JAVA_HOME/bin/}java
     "$here/app/src/app/techo5/panel/Standing.java" \
     "$here/app/test/app/techo5/panel/StandingTest.java" \
     "$here/app/src/app/techo5/panel/ScanStartBudget.java" \
-    "$here/app/test/app/techo5/panel/ScanStartBudgetTest.java"
+    "$here/app/test/app/techo5/panel/ScanStartBudgetTest.java" \
+    "$here/app/src/app/techo5/panel/Beacon.java" \
+    "$here/app/test/app/techo5/panel/BeaconTest.java"
 "$java" -cp "$tmp" app.techo5.panel.StandingTest
 "$java" -cp "$tmp" app.techo5.panel.ScanStartBudgetTest
+"$java" -cp "$tmp" app.techo5.panel.BeaconTest

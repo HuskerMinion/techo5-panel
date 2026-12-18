@@ -548,7 +548,8 @@ public class PanelService extends Service {
                 .build();
         // Which kind of sound Android is told this is, for measuring: files/play-usage holds
         // "assistant" or "game"; anything else is media. Vendors hang their own processing (loudness,
-        // limiting) on media, which a linear echo canceller cannot follow.
+        // limiting) on media, which a linear echo canceller cannot follow. "beacon" plays as stream 9 on
+        // the built-in speaker, as the Portal TV does with none set; "media" there turns that off (Beacon).
         String usage = readSetting("play-usage");
         AudioAttributes.Builder ab = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -558,8 +559,11 @@ public class PanelService extends Service {
         } else if ("game".equals(usage)) {
             ab.setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION);
         }
+        boolean beacon = Beacon.wanted(usage, Build.MODEL, Build.DEVICE, Build.PRODUCT);
+        if (beacon) ab.setFlags(Beacon.FLAG);
         AudioAttributes attrs = ab.build();
-        Log.i(TAG, "playback usage " + (usage.isEmpty() ? "media" : usage));
+        Log.i(TAG, "playback usage " + (beacon ? "beacon, stream 9 on the built-in speaker (" + attrs + ")"
+                : usage.isEmpty() ? "media" : usage));
         // 200 ms: a slow tablet stalls now and then, and a track that runs dry is a gap in the sound and a
         // jump in the echo reference. Deeper delays replies and stops. Never below what the track needs.
         int size = Math.max(AudioTrack.getMinBufferSize(PLAY_RATE, AudioFormat.CHANNEL_OUT_STEREO,
